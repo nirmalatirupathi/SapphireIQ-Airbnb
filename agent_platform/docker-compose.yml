@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agent_platform}
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the project .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      AGENT_ENVIRONMENT: production
+      AGENT_AUTH_MODE: oidc
+      AGENT_OIDC_ISSUER: ${AGENT_OIDC_ISSUER:?Set AGENT_OIDC_ISSUER}
+      AGENT_OIDC_AUDIENCE: ${AGENT_OIDC_AUDIENCE:?Set AGENT_OIDC_AUDIENCE}
+      AGENT_OIDC_JWKS_URL: ${AGENT_OIDC_JWKS_URL:?Set AGENT_OIDC_JWKS_URL}
+      AGENT_OIDC_TENANT_CLAIM: ${AGENT_OIDC_TENANT_CLAIM:-tenant_id}
+      AGENT_OIDC_ROLES_CLAIM: ${AGENT_OIDC_ROLES_CLAIM:-roles}
+      AGENT_OIDC_APPROVER_ROLE: ${AGENT_OIDC_APPROVER_ROLE:-approver}
+      AGENT_LLM_PROVIDER: ${AGENT_LLM_PROVIDER:-openai}
+      AGENT_OPENAI_API_KEY: ${AGENT_OPENAI_API_KEY:?Set AGENT_OPENAI_API_KEY}
+      AGENT_OPENAI_MODEL: ${AGENT_OPENAI_MODEL:-gpt-4o-mini}
+      AGENT_DATABASE_URL: ${AGENT_DATABASE_URL:?Set URL-encoded AGENT_DATABASE_URL for the postgres service}
+      AGENT_RESTORE_DATABASE_URL: ${AGENT_RESTORE_DATABASE_URL:-}
+      AGENT_WORKFLOW_TIMEOUT_SECONDS: ${AGENT_WORKFLOW_TIMEOUT_SECONDS:-300}
+      AGENT_WORKFLOW_MAX_CONCURRENCY: ${AGENT_WORKFLOW_MAX_CONCURRENCY:-10}
+      AGENT_CORS_ORIGINS: ${AGENT_CORS_ORIGINS:?Set JSON array AGENT_CORS_ORIGINS}
+      AGENT_ALLOWED_HOSTS: ${AGENT_ALLOWED_HOSTS:?Set JSON array AGENT_ALLOWED_HOSTS}
+      AGENT_BACKUP_DIRECTORY: /var/backups/agent-platform
+      AGENT_BACKUP_INTERVAL_HOURS: ${AGENT_BACKUP_INTERVAL_HOURS:-24}
+      AGENT_BACKUP_RETENTION_DAYS: ${AGENT_BACKUP_RETENTION_DAYS:-30}
+      AGENT_EXECUTION_RETENTION_DAYS: ${AGENT_EXECUTION_RETENTION_DAYS:-90}
+      AGENT_CONVERSATION_RETENTION_DAYS: ${AGENT_CONVERSATION_RETENTION_DAYS:-90}
+      AGENT_MEMORY_RETENTION_DAYS: ${AGENT_MEMORY_RETENTION_DAYS:-90}
+      AGENT_RETENTION_INTERVAL_HOURS: ${AGENT_RETENTION_INTERVAL_HOURS:-24}
+      AGENT_RETENTION_DRY_RUN: ${AGENT_RETENTION_DRY_RUN:-false}
+    volumes:
+      - backup_data:/var/backups/agent-platform
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_OIDC_AUTHORITY: ${AGENT_OIDC_ISSUER:?Set AGENT_OIDC_ISSUER}
+        VITE_OIDC_CLIENT_ID: ${VITE_OIDC_CLIENT_ID:?Set the OIDC public SPA client ID}
+        VITE_OIDC_REDIRECT_URI: ${VITE_OIDC_REDIRECT_URI:?Set the frontend OIDC callback URL}
+        VITE_OIDC_POST_LOGOUT_REDIRECT_URI: ${VITE_OIDC_POST_LOGOUT_REDIRECT_URI:?Set the OIDC logout redirect URL}
+        VITE_OIDC_SCOPE: ${VITE_OIDC_SCOPE:-openid profile email}
+        VITE_OIDC_ROLES_CLAIM: ${AGENT_OIDC_ROLES_CLAIM:-roles}
+        VITE_OIDC_APPROVER_ROLE: ${AGENT_OIDC_APPROVER_ROLE:-approver}
+    ports:
+      - "${FRONTEND_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  backup_data:
